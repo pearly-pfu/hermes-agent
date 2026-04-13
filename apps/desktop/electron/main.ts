@@ -149,20 +149,39 @@ function normalizeApifyApiBaseUrl(input: string) {
 }
 
 function getDefaultSettings(): DesktopSettings {
+  const isWindows = process.platform === "win32";
+  const home = os.homedir();
+  const windowsVaultCandidates = [
+    process.env.OBSIDIAN_VAULT_PATH || "",
+    path.join(home, "Documents", "Pearly Space"),
+    path.join(home, "OneDrive", "Documents", "Pearly Space"),
+    "C:\\Users\\pearl\\Documents\\Pearly Space",
+    "C:\\Users\\pearl\\OneDrive\\Documents\\Pearly Space",
+    path.join(home, "Documents", "Obsidian Vault"),
+  ];
+  const wslVaultCandidates = [
+    process.env.OBSIDIAN_VAULT_PATH || "",
+    "/mnt/c/Users/pearl/Documents/Pearly Space",
+    "/mnt/c/Users/pearl/OneDrive/Documents/Pearly Space",
+    path.join(home, "Documents", "Pearly Space"),
+    path.join(home, "Documents", "Obsidian Vault"),
+  ];
+  const windowsN8nCandidates = [
+    path.join(home, "OneDrive", "Documents", "Black Pearl Marketing 2026", "n8n-skeletons"),
+    "C:\\Users\\pearl\\OneDrive\\Documents\\Black Pearl Marketing 2026\\n8n-skeletons",
+    path.join(home, ".n8n"),
+    "",
+  ];
+  const wslN8nCandidates = [
+    "/mnt/c/Users/pearl/OneDrive/Documents/Black Pearl Marketing 2026/n8n-skeletons",
+    path.join(home, ".n8n"),
+    "",
+  ];
   return {
     apiBaseUrl: "http://127.0.0.1:8642/v1",
     apiKey: "",
-    obsidianVaultPath: findFirstExisting([
-      process.env.OBSIDIAN_VAULT_PATH || "",
-      "/mnt/c/Users/pearl/Documents/Pearly Space",
-      path.join(os.homedir(), "Documents", "Pearly Space"),
-      path.join(os.homedir(), "Documents", "Obsidian Vault"),
-    ]),
-    n8nWorkflowDir: findFirstExisting([
-      "/mnt/c/Users/pearl/OneDrive/Documents/Black Pearl Marketing 2026/n8n-skeletons",
-      path.join(os.homedir(), ".n8n"),
-      "",
-    ]),
+    obsidianVaultPath: findFirstExisting(isWindows ? windowsVaultCandidates : wslVaultCandidates),
+    n8nWorkflowDir: findFirstExisting(isWindows ? windowsN8nCandidates : wslN8nCandidates),
     n8nApiBaseUrl: "http://127.0.0.1:5678",
     n8nApiKey: "",
     apifyDataDir: "",
@@ -565,7 +584,21 @@ function maybeStartHermes(settings: DesktopSettings) {
 }
 
 function createWindow() {
-  mainWindow = new BrowserWindow({ width: 1500, height: 940, minWidth: 1180, minHeight: 760, backgroundColor: "#09090d", title: "Hermes Desktop", webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: false } });
+  mainWindow = new BrowserWindow({
+    width: 1500,
+    height: 940,
+    minWidth: 1180,
+    minHeight: 760,
+    backgroundColor: "#09090d",
+    title: "Hermes Desktop",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      webSecurity: false,
+    },
+  });
   const devServerUrl = process.env.VITE_DEV_SERVER_URL;
   if (devServerUrl) {
     void mainWindow.loadURL(devServerUrl);

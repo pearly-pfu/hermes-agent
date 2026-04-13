@@ -65,6 +65,197 @@ function normalizeApiRoot(apiBaseUrl: string) {
   return apiBaseUrl.replace(/\/$/, "").replace(/\/v1$/i, "");
 }
 
+type DetailMetric = { label: string; value: string };
+type DetailSection = { title: string; lines: string[] };
+type ParsedResourceDetail = {
+  summary: string;
+  metrics: DetailMetric[];
+  sections: DetailSection[];
+  rawPreview: string;
+};
+
+function safeJsonParse(text: string) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+function compactPath(input: string) {
+  return input.replace(/\\/g, " / ");
+}
+
+function formatDetailValue(value: unknown) {
+  if (value === null || value === undefined || value === "") return "—";
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  return JSON.stringify(value);
+}
+
+function parseMarkdownDetail(resource: DesktopResource, content: ResourceContent): ParsedResourceDetail {
+  const raw = content.content || "";
+  const frontmatterMatch = raw.match(/^---\n([\s\S]*?)\n---\n?/);
+  const body = frontmatterMatch ? raw.slice(frontmatterMatch[0].length) : raw;
+  const lines = body.split(/\r?\n/);
+  const headings = lines.filter((line) => /^#{1,3}\s+/.test(line)).map((line) => line.replace(/^#{1,3}\s+/, "").trim());
+  const bullets = lines.filter((line) => /^[-*]\s+/.test(line.trim())).map((line) => line.trim().replace(/^[-*]\s+/, "")).slice(0, 6);
+  const summaryLine = lines.find((line) => {
+    const trimmed = line.trim();
+    return trimmed && !trimmed.startsWith("#") && !trimmed.startsWith("-") && !trimmed.startsWith("*");
+  }) || resource.preview;
+  const frontmatterTags = frontmatterMatch
+    ? frontmatterMatch[1]
+        .split(/\r?\n/)
+        .filter((line) => /^(tags|aliases|status):/i.test(line.trim()))
+        .map((line) => line.trim())
+    : [];
+  const words = body.trim() ? body.trim().split(/\s+/).length : 0;
+  return {
+    summary: summaryLine.trim() || resource.preview,
+    metrics: [
+      { label: "Type", value: resource.kind === "obsidian" ? "Vault note" : kindLabel[resource.kind] },
+      { label: "Words", value: `${words}` },
+      { label: "Headings", value: `${headings.length}` },
+    ],
+    sections: [
+      ...(frontmatterTags.length ? [{ title: "Frontmatter", lines: frontmatterTags }] : []),
+      ...(headings.length ? [{ title: "Sections", lines: headings.slice(0, 6) }] : []),
+      ...(bullets.length ? [{ title: "Key bullets", lines: bullets }] : []),
+    ],
+    rawPreview: body.trim() || raw.trim() || "No note content available.",
+  };
+}
+
+function parseN8nDetail(resource: DesktopResource, content: ResourceContent): ParsedResourceDetail {
+  const parsed = safeJsonParse(content.content);
+  if (!parsed) {
+    return {
+      summary: resource.preview,
+      metrics: [
+        { label: "Type", value: "Workflow file" },
+        { label: "Format", value: "JSON" },
+      ],
+      sections: [{ title: "Preview", lines: [content.content.slice(0, 400) || "No workflow data available."] }],
+      rawPreview: content.content || "No workflow data available.",
+    };
+  }
+  const workflow = parsed as Record<string, any>;
+  const nodes = Array.isArray(workflow.nodes) ? workflow.nodes : [];
+  const tags = Array.isArray(workflow.tags) ? workflow.tags.map((tag) => typeof tag === "string" ? tag : tag?.name).filter(Boolean) : [];
+  const triggerNodes = nodes.filter((node: any) => /trigger|webhook|schedule|cron/i.test(String(node?.type || "")));
+  const actionNodes = nodes.filter((node: any) => !triggerNodes.includes(node));
+  const credentials = Array.from(new Set(nodes.flatMap((node: any) => Object.keys(node?.credentials || {})))).filter(Boolean) as string[];
+  return {
+    summary: workflow.name ? `${workflow.name} ${workflow.active ? "is active" : "is currently in draft"}.` : resource.preview,
+    metrics: [
+      { label: "Status", value: workflow.active ? "Active" : "Draft" },
+      { label: "Nodes", value: `${nodes.length}` },
+      { label: "Triggers", value: `${triggerNodes.length}` },
+      { label: "Tags", value: `${tags.length}` },
+    ],
+    sections: [
+      ...(triggerNodes.length ? [{ title: "Triggers", lines: triggerNodes.slice(0, 6).map((node: any) => `${node.name || "Unnamed"} — ${String(node.type || "").split(".").pop() || "node"}`) }] : []),
+      ...(actionNodes.length ? [{ title: "Actions", lines: actionNodes.slice(0, 8).map((node: any) => `${node.name || "Unnamed"} — ${String(node.type || "").split(".").pop() || "node"}`) }] : []),
+      ...(credentials.length ? [{ title: "Credentials", lines: credentials.slice(0, 6) }] : []),
+    ],
+    rawPreview: JSON.stringify(parsed, null, 2),
+  };
+}
+
+function parseApifyDetail(resource: DesktopResource, content: ResourceContent): ParsedResourceDetail {
+  const parsed = safeJsonParse(content.content);
+  if (!parsed) {
+    return {
+      summary: resource.preview,
+      metrics: [
+        { label: "Type", value: resource.status || "Apify" },
+      ],
+      sections: [{ title: "Preview", lines: [content.content.slice(0, 400) || "No Apify data available."] }],
+      rawPreview: content.content || "No Apify data available.",
+    };
+  }
+  const item = parsed as Record<string, any>;
+  const inferredType = resource.id.includes(":run:") ? "Run" : resource.id.includes(":task:") ? "Task" : resource.id.includes(":actor:") ? "Actor" : resource.status || "Apify";
+  const highlights = [
+    item.status ? `Status — ${item.status}` : "",
+    item.title ? `Title — ${item.title}` : "",
+    item.username ? `Owner — ${item.username}` : "",
+    item.defaultRunOptions?.build ? `Build — ${item.defaultRunOptions.build}` : "",
+    item.defaultDatasetId ? `Dataset — ${item.defaultDatasetId}` : "",
+    item.startedAt ? `Started — ${item.startedAt}` : "",
+    item.finishedAt ? `Finished — ${item.finishedAt}` : "",
+  ].filter(Boolean);
+  const inputKeys = item.input && typeof item.input === "object" ? Object.keys(item.input).slice(0, 8) : [];
+  const statsKeys = ["usageTotalUsd", "memoryMbytes", "timeoutSecs", "restartOnError", "isPublic"].filter((key) => key in item);
+  return {
+    summary: item.description || item.title || resource.preview,
+    metrics: [
+      { label: "Type", value: inferredType },
+      { label: "Status", value: formatDetailValue(item.status || resource.status || "Ready") },
+      { label: "Inputs", value: `${inputKeys.length}` },
+      { label: "Fields", value: `${Object.keys(item).length}` },
+    ],
+    sections: [
+      ...(highlights.length ? [{ title: "Highlights", lines: highlights }] : []),
+      ...(inputKeys.length ? [{ title: "Input keys", lines: inputKeys }] : []),
+      ...(statsKeys.length ? [{ title: "Config", lines: statsKeys.map((key) => `${key} — ${formatDetailValue(item[key])}`) }] : []),
+    ],
+    rawPreview: JSON.stringify(parsed, null, 2),
+  };
+}
+
+function parseGenericDetail(resource: DesktopResource, content: ResourceContent): ParsedResourceDetail {
+  const lines = content.content.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  return {
+    summary: resource.preview,
+    metrics: [
+      { label: "Type", value: kindLabel[resource.kind] },
+      { label: "Lines", value: `${lines.length}` },
+    ],
+    sections: lines.length ? [{ title: "Highlights", lines: lines.slice(0, 6) }] : [],
+    rawPreview: content.content || "No content available.",
+  };
+}
+
+function buildResourceDetail(resource: DesktopResource | null, content: ResourceContent | null): ParsedResourceDetail | null {
+  if (!resource || !content) return null;
+  if (resource.kind === "obsidian" || resource.kind === "plan" || resource.kind === "skill") return parseMarkdownDetail(resource, content);
+  if (resource.kind === "n8n") return parseN8nDetail(resource, content);
+  if (resource.kind === "apify") return parseApifyDetail(resource, content);
+  return parseGenericDetail(resource, content);
+}
+
+function renderDetailMetrics(detail: ParsedResourceDetail, compact = false) {
+  return (
+    <div className={compact ? "detail-metrics compact" : "detail-metrics"}>
+      {detail.metrics.map((metric) => (
+        <div key={`${metric.label}-${metric.value}`} className="detail-metric-card">
+          <span>{metric.label}</span>
+          <strong>{metric.value}</strong>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function renderDetailSections(detail: ParsedResourceDetail, compact = false) {
+  return (
+    <div className={compact ? "detail-sections compact" : "detail-sections"}>
+      {detail.sections.map((section) => (
+        <section key={section.title} className="detail-section-card">
+          <p className="eyebrow">{section.title}</p>
+          <ul>
+            {section.lines.map((line, index) => (
+              <li key={`${section.title}-${index}`}>{line}</li>
+            ))}
+          </ul>
+        </section>
+      ))}
+    </div>
+  );
+}
+
 export default function App() {
   const [bootstrap, setBootstrap] = useState<BootstrapData | null>(null);
   const [activeView, setActiveView] = useState<View>("chat");
@@ -111,6 +302,15 @@ export default function App() {
   async function loadConversation(conversationId: string) {
     if (!conversationId || conversationId.startsWith("workspace-")) return;
     const detail = await desktopApi.loadConversation(conversationId);
+    const missingConversation = detail.title === "Missing conversation" || detail.messages.some((message) => message.meta === "Session load error");
+    if (missingConversation) {
+      setSelectedConversationId(`workspace-${Date.now()}`);
+      setSessionDetail(null);
+      setMessages(initialMessages());
+      setStatusMessage("Saved conversation was missing on disk, so Hermes opened a fresh workspace instead.");
+      setPreviousResponseId(undefined);
+      return;
+    }
     setSessionDetail(detail);
     if (detail.messages.length) {
       setMessages(detail.messages);
@@ -133,6 +333,7 @@ export default function App() {
 
   const counts = useMemo(() => summarizeCounts(resources), [resources]);
   const selectedResource = useMemo(() => resources.find((resource) => resource.id === selectedResourceId) || resources[0] || null, [resources, selectedResourceId]);
+  const selectedResourceDetail = useMemo(() => buildResourceDetail(selectedResource, selectedResourceContent), [selectedResource, selectedResourceContent]);
   const attachedResources = useMemo(() => resources.filter((resource) => attachedResourceIds.includes(resource.id)), [resources, attachedResourceIds]);
 
   async function refreshResources(query: string) {
@@ -449,8 +650,11 @@ export default function App() {
                   <>
                     <strong className="resource-title-large">{selectedResource.title}</strong>
                     <p className="resource-subtitle">{selectedResource.subtitle}</p>
-                    <p>{selectedResource.preview}</p>
-                    <pre className="resource-preview compact">{selectedResourceContent?.content?.slice(0, 1400) || "Pick a resource to preview its content here."}</pre>
+                    <p>{selectedResourceDetail?.summary || selectedResource.preview}</p>
+                    {selectedResourceDetail ? renderDetailMetrics(selectedResourceDetail, true) : null}
+                    {selectedResourceContent?.path ? <p className="inline-path">{compactPath(selectedResourceContent.path)}</p> : null}
+                    {selectedResourceDetail ? renderDetailSections(selectedResourceDetail, true) : null}
+                    <pre className="resource-preview compact">{selectedResourceDetail?.rawPreview?.slice(0, 1200) || selectedResourceContent?.content?.slice(0, 1200) || "Pick a resource to preview its content here."}</pre>
                     <div className="preview-actions">
                       <button className="ghost-button" onClick={() => toggleAttachment(selectedResource)}>{attachedResourceIds.includes(selectedResource.id) ? "Detach from chat" : "Attach to chat"}</button>
                       <button className="ghost-button" onClick={() => selectedResourceContent?.path && void desktopApi.openPath(selectedResourceContent.path)} disabled={!selectedResourceContent?.path}>Open source</button>
@@ -494,12 +698,15 @@ export default function App() {
               <div className="section-header"><h3>Resource detail</h3><span>{selectedResource ? kindLabel[selectedResource.kind] : "—"}</span></div>
               {selectedResource ? (
                 <>
-                  <h2>{selectedResource.title}</h2>
+                  <strong>{selectedResource.title}</strong>
                   <p className="resource-subtitle">{selectedResource.subtitle}</p>
-                  <p className="preview-copy">{selectedResource.preview}</p>
+                  <p className="preview-copy">{selectedResourceDetail?.summary || selectedResource.preview}</p>
+                  {selectedResourceContent?.path ? <p className="inline-path">{compactPath(selectedResourceContent.path)}</p> : null}
+                  {selectedResourceDetail ? renderDetailMetrics(selectedResourceDetail) : null}
+                  {selectedResourceDetail ? renderDetailSections(selectedResourceDetail) : null}
                   <div className="preview-block">
-                    <h4>Content preview</h4>
-                    <pre className="resource-preview tall">{selectedResourceContent?.content?.slice(0, 3000) || "No content available."}</pre>
+                    <p className="eyebrow">Content preview</p>
+                    <pre className="resource-preview tall">{selectedResourceDetail?.rawPreview?.slice(0, 3600) || selectedResourceContent?.content?.slice(0, 3600) || "No content available."}</pre>
                   </div>
                   <div className="preview-actions">
                     <button className="ghost-button" onClick={() => selectedResource.path && void desktopApi.openPath(selectedResource.path || "")}>Open externally</button>
