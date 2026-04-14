@@ -16,10 +16,12 @@ export type DesktopSettings = {
 export type DesktopConversation = {
   id: string;
   title: string;
+  canonicalTitle?: string;
   preview: string;
   updatedAt: string;
   source: string;
   messageCount?: number;
+  isPinned?: boolean;
 };
 
 export type DesktopSessionMessage = {
@@ -31,10 +33,12 @@ export type DesktopSessionMessage = {
 export type DesktopSessionDetail = {
   id: string;
   title: string;
+  canonicalTitle?: string;
   updatedAt: string;
   source: string;
   messageCount: number;
   messages: DesktopSessionMessage[];
+  isPinned?: boolean;
 };
 
 export type DesktopResource = {
@@ -47,6 +51,13 @@ export type DesktopResource = {
   path?: string;
   tags: string[];
   status?: string;
+  isFavorite?: boolean;
+};
+
+export type DesktopMetadata = {
+  pinnedConversationIds: string[];
+  favoriteResourceIds: string[];
+  conversationAliases: Record<string, string>;
 };
 
 export type ServiceStatus = {

@@ -342,6 +342,33 @@ export default function App() {
     if (next.length && !next.some((item) => item.id === selectedResourceId)) setSelectedResourceId(next[0].id);
   }
 
+  async function toggleConversationPin() {
+    if (!selectedConversationId || selectedConversationId.startsWith("workspace-")) return;
+    const result = await desktopApi.toggleConversationPin(selectedConversationId);
+    setConversations(result.conversations);
+    setSessionDetail(result.detail);
+    setStatusMessage(result.detail.isPinned ? "Conversation pinned to the top of history." : "Conversation unpinned.");
+  }
+
+  async function renameSelectedConversation() {
+    if (!selectedConversationId || selectedConversationId.startsWith("workspace-")) return;
+    const currentTitle = sessionDetail?.title || conversations.find((item) => item.id === selectedConversationId)?.title || "Untitled conversation";
+    const nextTitle = window.prompt("Rename this workspace", currentTitle);
+    if (nextTitle === null) return;
+    const trimmed = nextTitle.trim();
+    if (!trimmed) return;
+    const result = await desktopApi.renameConversation(selectedConversationId, trimmed);
+    setConversations(result.conversations);
+    setSessionDetail(result.detail);
+    setStatusMessage(`Workspace renamed to ${trimmed}.`);
+  }
+
+  async function toggleResourceFavorite(resource: DesktopResource) {
+    const result = await desktopApi.toggleResourceFavorite(resource.id);
+    setResources(result.resources);
+    setStatusMessage(resource.isFavorite ? `Removed ${resource.title} from favorites.` : `Saved ${resource.title} as a favorite resource.`);
+  }
+
   async function onSearchChange(value: string) {
     setResourceQuery(value);
     await refreshResources(value);
@@ -543,7 +570,7 @@ export default function App() {
             {conversations.map((conversation) => (
               <button key={conversation.id} className={selectedConversationId === conversation.id ? "conversation-card selected" : "conversation-card"} onClick={() => { setSelectedConversationId(conversation.id); setActiveView("chat"); }}>
                 <div className="conversation-title-row">
-                  <strong>{conversation.title}</strong>
+                  <strong>{conversation.isPinned ? `📌 ${conversation.title}` : conversation.title}</strong>
                   {conversation.messageCount ? <span>{conversation.messageCount} msgs</span> : null}
                 </div>
                 <p>{conversation.preview}</p>
@@ -628,10 +655,12 @@ export default function App() {
                 </div>
                 {sessionDetail ? (
                   <>
-                    <strong className="resource-title-large">{sessionDetail.title}</strong>
+                    <strong className="resource-title-large">{sessionDetail.isPinned ? `📌 ${sessionDetail.title}` : sessionDetail.title}</strong>
                     <p className="resource-subtitle">{sessionDetail.updatedAt}</p>
                     <p>{sessionDetail.source || "Session source unavailable."}</p>
                     <div className="preview-actions">
+                      <button className="ghost-button" onClick={() => void toggleConversationPin()}>{sessionDetail.isPinned ? "Unpin workspace" : "Pin workspace"}</button>
+                      <button className="ghost-button" onClick={() => void renameSelectedConversation()}>Rename</button>
                       <button className="ghost-button" onClick={() => sessionDetail.source && void desktopApi.openPath(sessionDetail.source)} disabled={!sessionDetail.source}>Open session file</button>
                       <button className="primary-button" onClick={beginNewWorkspace}>Start fresh workspace</button>
                     </div>
@@ -648,7 +677,7 @@ export default function App() {
                 </div>
                 {selectedResource ? (
                   <>
-                    <strong className="resource-title-large">{selectedResource.title}</strong>
+                    <strong className="resource-title-large">{selectedResource.isFavorite ? `★ ${selectedResource.title}` : selectedResource.title}</strong>
                     <p className="resource-subtitle">{selectedResource.subtitle}</p>
                     <p>{selectedResourceDetail?.summary || selectedResource.preview}</p>
                     {selectedResourceDetail ? renderDetailMetrics(selectedResourceDetail, true) : null}
@@ -656,6 +685,7 @@ export default function App() {
                     {selectedResourceDetail ? renderDetailSections(selectedResourceDetail, true) : null}
                     <pre className="resource-preview compact">{selectedResourceDetail?.rawPreview?.slice(0, 1200) || selectedResourceContent?.content?.slice(0, 1200) || "Pick a resource to preview its content here."}</pre>
                     <div className="preview-actions">
+                      <button className="ghost-button" onClick={() => void toggleResourceFavorite(selectedResource)}>{selectedResource.isFavorite ? "Unfavorite" : "Favorite"}</button>
                       <button className="ghost-button" onClick={() => toggleAttachment(selectedResource)}>{attachedResourceIds.includes(selectedResource.id) ? "Detach from chat" : "Attach to chat"}</button>
                       <button className="ghost-button" onClick={() => selectedResourceContent?.path && void desktopApi.openPath(selectedResourceContent.path)} disabled={!selectedResourceContent?.path}>Open source</button>
                     </div>
@@ -682,7 +712,7 @@ export default function App() {
                       <span className="kind-pill">{kindLabel[resource.kind]}</span>
                       <span className="resource-updated">{resource.updatedAt}</span>
                     </div>
-                    <h3>{resource.title}</h3>
+                    <h3>{resource.isFavorite ? `★ ${resource.title}` : resource.title}</h3>
                     <p className="resource-subtitle">{resource.subtitle}</p>
                     <p>{resource.preview}</p>
                     <div className="tag-row">
@@ -698,7 +728,7 @@ export default function App() {
               <div className="section-header"><h3>Resource detail</h3><span>{selectedResource ? kindLabel[selectedResource.kind] : "—"}</span></div>
               {selectedResource ? (
                 <>
-                  <strong>{selectedResource.title}</strong>
+                  <strong>{selectedResource.isFavorite ? `★ ${selectedResource.title}` : selectedResource.title}</strong>
                   <p className="resource-subtitle">{selectedResource.subtitle}</p>
                   <p className="preview-copy">{selectedResourceDetail?.summary || selectedResource.preview}</p>
                   {selectedResourceContent?.path ? <p className="inline-path">{compactPath(selectedResourceContent.path)}</p> : null}
@@ -709,6 +739,7 @@ export default function App() {
                     <pre className="resource-preview tall">{selectedResourceDetail?.rawPreview?.slice(0, 3600) || selectedResourceContent?.content?.slice(0, 3600) || "No content available."}</pre>
                   </div>
                   <div className="preview-actions">
+                    <button className="ghost-button" onClick={() => void toggleResourceFavorite(selectedResource)}>{selectedResource.isFavorite ? "Unfavorite" : "Favorite"}</button>
                     <button className="ghost-button" onClick={() => selectedResource.path && void desktopApi.openPath(selectedResource.path || "")}>Open externally</button>
                     <button className="primary-button" onClick={() => { toggleAttachment(selectedResource); setActiveView("chat"); }}>Attach to chat</button>
                   </div>

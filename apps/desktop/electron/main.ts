@@ -22,10 +22,12 @@ type DesktopSettings = {
 type DesktopConversation = {
   id: string;
   title: string;
+  canonicalTitle?: string;
   preview: string;
   updatedAt: string;
   source: string;
   messageCount?: number;
+  isPinned?: boolean;
 };
 
 type DesktopSessionMessage = {
@@ -37,10 +39,12 @@ type DesktopSessionMessage = {
 type DesktopSessionDetail = {
   id: string;
   title: string;
+  canonicalTitle?: string;
   updatedAt: string;
   source: string;
   messageCount: number;
   messages: DesktopSessionMessage[];
+  isPinned?: boolean;
 };
 
 type DesktopResource = {
@@ -53,6 +57,7 @@ type DesktopResource = {
   path?: string;
   tags: string[];
   status?: string;
+  isFavorite?: boolean;
 };
 
 type ServiceStatus = {
@@ -89,6 +94,12 @@ type ResourceContent = {
   kind: string;
 };
 
+type DesktopMetadata = {
+  pinnedConversationIds: string[];
+  favoriteResourceIds: string[];
+  conversationAliases: Record<string, string>;
+};
+
 const appRoot = path.resolve(__dirname, "..");
 const repoRoot = path.resolve(appRoot, "..", "..");
 const hermesHome = process.env.HERMES_HOME || path.join(os.homedir(), ".hermes");
@@ -110,6 +121,51 @@ function getUserDataPath() {
 
 function getSettingsPath() {
   return path.join(getUserDataPath(), "desktop-settings.json");
+}
+
+function getMetadataPath() {
+  return path.join(getUserDataPath(), "desktop-metadata.json");
+}
+
+function getDefaultMetadata(): DesktopMetadata {
+  return {
+    pinnedConversationIds: [],
+    favoriteResourceIds: [],
+    conversationAliases: {},
+  };
+}
+
+function loadMetadata(): DesktopMetadata {
+  const defaults = getDefaultMetadata();
+  const metadataPath = getMetadataPath();
+  try {
+    if (!pathExists(metadataPath)) {
+      ensureDir(path.dirname(metadataPath));
+      fs.writeFileSync(metadataPath, JSON.stringify(defaults, null, 2));
+      return defaults;
+    }
+    const raw = JSON.parse(fs.readFileSync(metadataPath, "utf-8"));
+    return {
+      pinnedConversationIds: Array.isArray(raw.pinnedConversationIds) ? raw.pinnedConversationIds.filter(Boolean) : [],
+      favoriteResourceIds: Array.isArray(raw.favoriteResourceIds) ? raw.favoriteResourceIds.filter(Boolean) : [],
+      conversationAliases: raw.conversationAliases && typeof raw.conversationAliases === "object" ? raw.conversationAliases : {},
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+function saveMetadata(partial: Partial<DesktopMetadata>) {
+  const current = loadMetadata();
+  const next: DesktopMetadata = {
+    pinnedConversationIds: Array.isArray(partial.pinnedConversationIds) ? partial.pinnedConversationIds : current.pinnedConversationIds,
+    favoriteResourceIds: Array.isArray(partial.favoriteResourceIds) ? partial.favoriteResourceIds : current.favoriteResourceIds,
+    conversationAliases: partial.conversationAliases ? { ...current.conversationAliases, ...partial.conversationAliases } : current.conversationAliases,
+  };
+  const metadataPath = getMetadataPath();
+  ensureDir(path.dirname(metadataPath));
+  fs.writeFileSync(metadataPath, JSON.stringify(next, null, 2));
+  return next;
 }
 
 function ensureDir(dirPath: string) {
@@ -295,6 +351,32 @@ function extractDisplayMessages(session: any): DesktopSessionMessage[] {
   return displayMessages;
 }
 
+function applyConversationMetadata(items: DesktopConversation[], metadata: DesktopMetadata) {
+  return [...items]
+    .map((item) => ({
+      ...item,
+      canonicalTitle: item.canonicalTitle || item.title,
+      title: metadata.conversationAliases[item.id] || item.title,
+      isPinned: metadata.pinnedConversationIds.includes(item.id),
+    }))
+    .sort((a, b) => Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned)) || a.title.localeCompare(b.title));
+}
+
+function applySessionDetailMetadata(detail: DesktopSessionDetail, metadata: DesktopMetadata): DesktopSessionDetail {
+  return {
+    ...detail,
+    canonicalTitle: detail.canonicalTitle || detail.title,
+    title: metadata.conversationAliases[detail.id] || detail.title,
+    isPinned: metadata.pinnedConversationIds.includes(detail.id),
+  };
+}
+
+function applyResourceMetadata(resources: DesktopResource[], metadata: DesktopMetadata) {
+  return [...resources]
+    .map((resource) => ({ ...resource, isFavorite: metadata.favoriteResourceIds.includes(resource.id) }))
+    .sort((a, b) => Number(Boolean(b.isFavorite)) - Number(Boolean(a.isFavorite)) || a.title.localeCompare(b.title));
+}
+
 function getSessionFiles(limit = 80) {
   if (!pathExists(sessionsDir)) return [] as string[];
   return walkFiles(sessionsDir, [".json"], 120)
@@ -311,6 +393,7 @@ function parseConversationSummary(filePath: string): DesktopConversation | null 
     return {
       id: raw.session_id || path.basename(filePath, ".json"),
       title: deriveSessionTitle(raw),
+      canonicalTitle: deriveSessionTitle(raw),
       preview: deriveSessionPreview(raw),
       updatedAt: formatRelativeTime(stat.mtimeMs),
       source: filePath,
@@ -322,22 +405,24 @@ function parseConversationSummary(filePath: string): DesktopConversation | null 
 }
 
 function getRecentConversations(limit = 10): DesktopConversation[] {
-  return getSessionFiles(limit).map(parseConversationSummary).filter(Boolean) as DesktopConversation[];
+  return applyConversationMetadata(getSessionFiles(limit).map(parseConversationSummary).filter(Boolean) as DesktopConversation[], loadMetadata());
 }
 
 function listConversations(query = "", limit = 40): DesktopConversation[] {
   const normalized = query.trim().toLowerCase();
-  const all = getSessionFiles(120).map(parseConversationSummary).filter(Boolean) as DesktopConversation[];
+  const metadata = loadMetadata();
+  const all = applyConversationMetadata(getSessionFiles(120).map(parseConversationSummary).filter(Boolean) as DesktopConversation[], metadata);
   if (!normalized) return all.slice(0, limit);
-  return all.filter((item) => [item.title, item.preview, item.source].join(" ").toLowerCase().includes(normalized)).slice(0, limit);
+  return all.filter((item) => [item.title, item.canonicalTitle || "", item.preview, item.source].join(" ").toLowerCase().includes(normalized)).slice(0, limit);
 }
 
 function loadConversation(conversationId: string): DesktopSessionDetail {
+  const metadata = loadMetadata();
   const cached = sessionDetailCache.get(conversationId);
-  if (cached) return cached;
+  if (cached) return applySessionDetailMetadata(cached, metadata);
   const match = getSessionFiles(120).find((filePath) => path.basename(filePath).includes(conversationId));
   if (!match) {
-    return { id: conversationId, title: "Missing conversation", updatedAt: "Unknown", source: "", messageCount: 0, messages: [{ role: "tool", content: "This conversation could not be found on disk.", meta: "Session load error" }] };
+    return applySessionDetailMetadata({ id: conversationId, title: "Missing conversation", updatedAt: "Unknown", source: "", messageCount: 0, messages: [{ role: "tool", content: "This conversation could not be found on disk.", meta: "Session load error" }] }, metadata);
   }
   try {
     const raw = JSON.parse(fs.readFileSync(match, "utf-8"));
@@ -345,15 +430,16 @@ function loadConversation(conversationId: string): DesktopSessionDetail {
     const detail: DesktopSessionDetail = {
       id: raw.session_id || conversationId,
       title: deriveSessionTitle(raw),
+      canonicalTitle: deriveSessionTitle(raw),
       updatedAt: formatRelativeTime(stat.mtimeMs),
       source: match,
       messageCount: Array.isArray(raw.messages) ? raw.messages.length : 0,
       messages: extractDisplayMessages(raw),
     };
     sessionDetailCache.set(conversationId, detail);
-    return detail;
+    return applySessionDetailMetadata(detail, metadata);
   } catch {
-    return { id: conversationId, title: "Unreadable conversation", updatedAt: "Unknown", source: match, messageCount: 0, messages: [{ role: "tool", content: "Hermes Desktop could not parse this session file.", meta: "Session parse error" }] };
+    return applySessionDetailMetadata({ id: conversationId, title: "Unreadable conversation", updatedAt: "Unknown", source: match, messageCount: 0, messages: [{ role: "tool", content: "Hermes Desktop could not parse this session file.", meta: "Session parse error" }] }, metadata);
   }
 }
 
@@ -516,13 +602,46 @@ async function collectResources(settings: DesktopSettings): Promise<DesktopResou
   if (!settings.n8nApiKey && !settings.n8nWorkflowDir) {
     resources.push({ id: "n8n:placeholder", kind: "n8n", title: "Connect n8n", subtitle: "Add API details or a workflow folder in Settings", preview: "You can browse live workflows through the n8n Public API or by pointing Hermes Desktop at an exported workflow directory.", updatedAt: "Setup", tags: ["n8n", "setup"], status: "Needs setup" });
   }
-  return resources.sort((a, b) => a.title.localeCompare(b.title)).slice(0, 260);
+  return applyResourceMetadata(resources, loadMetadata()).slice(0, 260);
 }
 
 function filterResources(resources: DesktopResource[], query: string) {
   const normalized = query.trim().toLowerCase();
   if (!normalized) return resources;
   return resources.filter((resource) => [resource.title, resource.subtitle, resource.preview, resource.tags.join(" "), resource.status || ""].join(" ").toLowerCase().includes(normalized));
+}
+
+function toggleConversationPin(conversationId: string) {
+  const metadata = loadMetadata();
+  const isPinned = metadata.pinnedConversationIds.includes(conversationId);
+  saveMetadata({
+    pinnedConversationIds: isPinned
+      ? metadata.pinnedConversationIds.filter((id) => id !== conversationId)
+      : [conversationId, ...metadata.pinnedConversationIds.filter((id) => id !== conversationId)],
+  });
+  return { conversations: listConversations(""), detail: loadConversation(conversationId) };
+}
+
+function renameConversation(conversationId: string, title: string) {
+  const current = loadConversation(conversationId);
+  saveMetadata({
+    conversationAliases: {
+      [conversationId]: title.trim() || current.canonicalTitle || current.title,
+    },
+  });
+  return { conversations: listConversations(""), detail: loadConversation(conversationId) };
+}
+
+async function toggleResourceFavorite(resourceId: string) {
+  const metadata = loadMetadata();
+  const isFavorite = metadata.favoriteResourceIds.includes(resourceId);
+  saveMetadata({
+    favoriteResourceIds: isFavorite
+      ? metadata.favoriteResourceIds.filter((id) => id !== resourceId)
+      : [resourceId, ...metadata.favoriteResourceIds.filter((id) => id !== resourceId)],
+  });
+  const settings = loadSettings();
+  return { resources: await collectResources(settings) };
 }
 
 function readResource(resourceId: string): ResourceContent {
@@ -625,6 +744,9 @@ app.whenReady().then(() => {
   ipcMain.handle("desktop:read-resource", async (_event, resourceId: string) => readResource(resourceId));
   ipcMain.handle("desktop:list-conversations", async (_event, query: string) => listConversations(query || ""));
   ipcMain.handle("desktop:load-conversation", async (_event, conversationId: string) => loadConversation(conversationId));
+  ipcMain.handle("desktop:toggle-conversation-pin", async (_event, conversationId: string) => toggleConversationPin(conversationId));
+  ipcMain.handle("desktop:rename-conversation", async (_event, conversationId: string, title: string) => renameConversation(conversationId, title));
+  ipcMain.handle("desktop:toggle-resource-favorite", async (_event, resourceId: string) => toggleResourceFavorite(resourceId));
   ipcMain.handle("desktop:send-chat", async (_event, request: ChatRequest) => {
     const settings = loadSettings();
     return sendChat(settings, request);

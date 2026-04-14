@@ -2,6 +2,7 @@ import type {
   BootstrapData,
   ChatResponse,
   DesktopConversation,
+  DesktopMetadata,
   DesktopResource,
   DesktopSessionDetail,
   DesktopSettings,
@@ -15,9 +16,18 @@ type HermesDesktopApi = {
   readResource: (resourceId: string) => Promise<ResourceContent>;
   listConversations: (query: string) => Promise<DesktopConversation[]>;
   loadConversation: (conversationId: string) => Promise<DesktopSessionDetail>;
+  toggleConversationPin: (conversationId: string) => Promise<{ conversations: DesktopConversation[]; detail: DesktopSessionDetail }>;
+  renameConversation: (conversationId: string, title: string) => Promise<{ conversations: DesktopConversation[]; detail: DesktopSessionDetail }>;
+  toggleResourceFavorite: (resourceId: string) => Promise<{ resources: DesktopResource[] }>;
   sendChat: (payload: { input: string; previousResponseId?: string; attachments?: Array<{ title: string; content: string }> }) => Promise<ChatResponse>;
   startHermes: () => Promise<{ started: boolean; message: string; serviceStatus: BootstrapData["serviceStatus"] }>;
   openPath: (target: string) => Promise<boolean>;
+};
+
+const fallbackMetadata: DesktopMetadata = {
+  pinnedConversationIds: ["demo-1"],
+  favoriteResourceIds: ["n8n:demo"],
+  conversationAliases: {},
 };
 
 const fallbackSettings: DesktopSettings = {
@@ -33,17 +43,19 @@ const fallbackSettings: DesktopSettings = {
 };
 
 const fallbackConversations: DesktopConversation[] = [
-  { id: "demo-1", title: "Black Pearl automation command center", preview: "Review n8n alerts, Obsidian notes, and recent review-monitor runs in one workspace.", updatedAt: "2m ago", source: "fallback", messageCount: 4 },
-  { id: "demo-2", title: "Mother's Day campaign planning", preview: "Compare caption bank ideas, workflow automations, and outlet-specific actions.", updatedAt: "28m ago", source: "fallback", messageCount: 3 },
+  { id: "demo-1", title: "Black Pearl automation command center", canonicalTitle: "Black Pearl automation command center", preview: "Review n8n alerts, Obsidian notes, and recent review-monitor runs in one workspace.", updatedAt: "2m ago", source: "fallback", messageCount: 4, isPinned: true },
+  { id: "demo-2", title: "Mother's Day campaign planning", canonicalTitle: "Mother's Day campaign planning", preview: "Compare caption bank ideas, workflow automations, and outlet-specific actions.", updatedAt: "28m ago", source: "fallback", messageCount: 3, isPinned: false },
 ];
 
 const fallbackSessionDetails: Record<string, DesktopSessionDetail> = {
   "demo-1": {
     id: "demo-1",
     title: "Black Pearl automation command center",
+    canonicalTitle: "Black Pearl automation command center",
     updatedAt: "2m ago",
     source: "fallback",
     messageCount: 4,
+    isPinned: true,
     messages: [
       { role: "user", content: "Show me the workflows and notes I need for this week’s ops review." },
       { role: "assistant", content: "I found lead capture, reservation follow-up, and review monitoring resources for you, nya~" },
@@ -54,9 +66,11 @@ const fallbackSessionDetails: Record<string, DesktopSessionDetail> = {
   "demo-2": {
     id: "demo-2",
     title: "Mother's Day campaign planning",
+    canonicalTitle: "Mother's Day campaign planning",
     updatedAt: "28m ago",
     source: "fallback",
     messageCount: 3,
+    isPinned: false,
     messages: [
       { role: "user", content: "Compare Obsidian campaign ideas with active automations." },
       { role: "assistant", content: "The desktop app can now browse both local notes and live automation resources once connected." },
@@ -66,10 +80,10 @@ const fallbackSessionDetails: Record<string, DesktopSessionDetail> = {
 };
 
 const fallbackResources: DesktopResource[] = [
-  { id: "n8n:demo", kind: "n8n", title: "Lead Capture → Sheets → Telegram", subtitle: "Workflow JSON • demo", preview: "Production-facing lead capture workflow with contact normalization and Telegram alerts.", updatedAt: "Today", tags: ["n8n", "workflow", "crm"], status: "Demo" },
-  { id: "obsidian:demo", kind: "obsidian", title: "Black Pearl / Campaign Ideas", subtitle: "Obsidian note • Pearly Space", preview: "Draft concept bank for content, CRM hooks, and seasonal campaign pushes.", updatedAt: "Today", tags: ["obsidian", "note"] },
-  { id: "plan:demo", kind: "plan", title: "hermes desktop app", subtitle: "Implementation plan • docs/plans", preview: "Claude-style desktop shell with live Hermes chat and resource explorer integrations.", updatedAt: "Today", tags: ["plan", "desktop"] },
-  { id: "apify:placeholder", kind: "apify", title: "Connect Apify data", subtitle: "Add token or exported run folder in Settings", preview: "The real desktop app can browse actors, tasks, and run outputs once connected.", updatedAt: "Setup", tags: ["apify", "setup"], status: "Needs setup" },
+  { id: "n8n:demo", kind: "n8n", title: "Lead Capture → Sheets → Telegram", subtitle: "Workflow JSON • demo", preview: "Production-facing lead capture workflow with contact normalization and Telegram alerts.", updatedAt: "Today", tags: ["n8n", "workflow", "crm"], status: "Demo", isFavorite: true },
+  { id: "obsidian:demo", kind: "obsidian", title: "Black Pearl / Campaign Ideas", subtitle: "Obsidian note • Pearly Space", preview: "Draft concept bank for content, CRM hooks, and seasonal campaign pushes.", updatedAt: "Today", tags: ["obsidian", "note"], isFavorite: false },
+  { id: "plan:demo", kind: "plan", title: "hermes desktop app", subtitle: "Implementation plan • docs/plans", preview: "Claude-style desktop shell with live Hermes chat and resource explorer integrations.", updatedAt: "Today", tags: ["plan", "desktop"], isFavorite: false },
+  { id: "apify:placeholder", kind: "apify", title: "Connect Apify data", subtitle: "Add token or exported run folder in Settings", preview: "The real desktop app can browse actors, tasks, and run outputs once connected.", updatedAt: "Setup", tags: ["apify", "setup"], status: "Needs setup", isFavorite: false },
 ];
 
 const fallbackApi: HermesDesktopApi = {
@@ -105,6 +119,28 @@ const fallbackApi: HermesDesktopApi = {
   },
   async loadConversation(conversationId) {
     return fallbackSessionDetails[conversationId] || { id: conversationId, title: "Missing conversation", updatedAt: "Unknown", source: "fallback", messageCount: 0, messages: [{ role: "tool", content: "Conversation not available in fallback mode." }] };
+  },
+  async toggleConversationPin(conversationId) {
+    const isPinned = fallbackMetadata.pinnedConversationIds.includes(conversationId);
+    fallbackMetadata.pinnedConversationIds = isPinned
+      ? fallbackMetadata.pinnedConversationIds.filter((id) => id !== conversationId)
+      : [conversationId, ...fallbackMetadata.pinnedConversationIds];
+    const conversations = fallbackConversations.map((item) => ({ ...item, isPinned: fallbackMetadata.pinnedConversationIds.includes(item.id) }));
+    const current = fallbackSessionDetails[conversationId] || { id: conversationId, title: "Missing conversation", updatedAt: "Unknown", source: "fallback", messageCount: 0, messages: [{ role: "tool", content: "Conversation not available in fallback mode." }] };
+    return { conversations, detail: { ...current, isPinned: fallbackMetadata.pinnedConversationIds.includes(conversationId) } };
+  },
+  async renameConversation(conversationId, title) {
+    fallbackMetadata.conversationAliases[conversationId] = title;
+    const conversations = fallbackConversations.map((item) => item.id === conversationId ? { ...item, title, canonicalTitle: item.canonicalTitle || item.title } : item);
+    const current = fallbackSessionDetails[conversationId] || { id: conversationId, title, updatedAt: "Unknown", source: "fallback", messageCount: 0, messages: [{ role: "tool", content: "Conversation not available in fallback mode." }] };
+    return { conversations, detail: { ...current, title, canonicalTitle: current.canonicalTitle || current.title } };
+  },
+  async toggleResourceFavorite(resourceId) {
+    const isFavorite = fallbackMetadata.favoriteResourceIds.includes(resourceId);
+    fallbackMetadata.favoriteResourceIds = isFavorite
+      ? fallbackMetadata.favoriteResourceIds.filter((id) => id !== resourceId)
+      : [resourceId, ...fallbackMetadata.favoriteResourceIds];
+    return { resources: fallbackResources.map((item) => ({ ...item, isFavorite: fallbackMetadata.favoriteResourceIds.includes(item.id) })) };
   },
   async sendChat(payload) {
     return { ok: false, outputText: `Browser preview mode can’t call Hermes yet, nya~
